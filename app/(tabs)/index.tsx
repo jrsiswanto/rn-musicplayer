@@ -1,22 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, FlatList, Button, StyleSheet, Alert, TouchableOpacity } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, ActivityIndicator } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
-import { Audio } from 'expo-av'; // <--- Import Library Audio
+import { Audio } from 'expo-av';
+import { Ionicons } from '@expo/vector-icons'; // Import Ikon biar keren
 
-export default function MusicScanner() {
+export default function MusicPlayer() {
   const [songs, setSongs] = useState<MediaLibrary.Asset[]>([]);
   const [permissionResponse, requestPermission] = MediaLibrary.usePermissions();
   
-  // STATE UNTUK AUDIO
-  const [sound, setSound] = useState<Audio.Sound | null>(null); // Menyimpan objek suara
-  const [isPlaying, setIsPlaying] = useState(false); // Status lagi muter atau tidak
-  const [currentSong, setCurrentSong] = useState<MediaLibrary.Asset | null>(null); // Lagu apa yang lagi diputar
+  // STATE AUDIO
+  const [sound, setSound] = useState<Audio.Sound | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentSong, setCurrentSong] = useState<MediaLibrary.Asset | null>(null);
 
   useEffect(() => {
     if (permissionResponse?.granted) {
       getSongs();
     }
-    // Cleanup: Matikan musik jika keluar aplikasi/layar
+    // Cleanup: Matikan musik saat keluar
     return () => {
       if (sound) {
         sound.unloadAsync();
@@ -24,11 +25,11 @@ export default function MusicScanner() {
     };
   }, [permissionResponse]);
 
-  // --- LOGIKA PEMUTAR MUSIK ---
+  // --- LOGIKA UTAMA AUDIO ---
 
-  async function playSound(uri: any, songData: React.SetStateAction<MediaLibrary.Asset | null>) {
+  async function playSound(uri: any, songData: MediaLibrary.Asset) {
     try {
-      // 1. Kalau ada lagu lain yang lagi main, stop dulu
+      // 1. Stop & Hapus lagu sebelumnya jika ada
       if (sound) {
         await sound.unloadAsync();
       }
@@ -36,29 +37,33 @@ export default function MusicScanner() {
       // 2. Load lagu baru
       const { sound: newSound } = await Audio.Sound.createAsync(
         { uri: uri },
-        { shouldPlay: true } // Langsung mainkan setelah load
+        { shouldPlay: true } // Langsung play
       );
 
       setSound(newSound);
       setCurrentSong(songData);
       setIsPlaying(true);
 
-      // 3. Deteksi kalau lagu selesai
-      newSound.setOnPlaybackStatusUpdate((status) => {
+      // 3. Listener: Kalau lagu habis, otomatis Next
+      newSound.setOnPlaybackStatusUpdate(async (status) => {
         if (status.isLoaded && status.didJustFinish) {
+          // Cari index lagu ini untuk memanggil next
+          // Kita butuh referensi 'songs' dan 'songData' terbaru
+          // Untuk simpelnya, user tekan tombol next dulu, 
+          // atau kita buat logika auto-next (agak kompleks di useEffect).
+          // Di sini kita set stop dulu.
           setIsPlaying(false);
         }
       });
 
     } catch (error) {
-      console.log("Gagal memutar:", error);
-      Alert.alert("Error", "File audio tidak bisa diputar (format mungkin tidak didukung).");
+      console.log("Gagal putar:", error);
+      Alert.alert("Error", "Format lagu tidak didukung.");
     }
   }
 
   async function handlePlayPause() {
     if (!sound) return;
-
     if (isPlaying) {
       await sound.pauseAsync();
       setIsPlaying(false);
@@ -68,7 +73,45 @@ export default function MusicScanner() {
     }
   }
 
-  // --- LOGIKA SCANNING (Sama seperti sebelumnya) ---
+  // --- LOGIKA NEXT & PREVIOUS ---
+
+  const handleNext = () => {
+    if (!currentSong || songs.length === 0) return;
+
+    // 1. Cari urutan (index) lagu sekarang
+    const currentIndex = songs.findIndex((s) => s.id === currentSong.id);
+    
+    // 2. Hitung index selanjutnya
+    let nextIndex = currentIndex + 1;
+    
+    // 3. Kalau sudah di akhir, balik ke awal (Loop)
+    if (nextIndex >= songs.length) {
+      nextIndex = 0; 
+    }
+
+    // 4. Putar lagunya
+    const nextSong = songs[nextIndex];
+    playSound(nextSong.uri, nextSong);
+  };
+
+  const handlePrev = () => {
+    if (!currentSong || songs.length === 0) return;
+
+    const currentIndex = songs.findIndex((s) => s.id === currentSong.id);
+    
+    // Hitung index sebelumnya
+    let prevIndex = currentIndex - 1;
+
+    // Kalau di awal, lompat ke lagu paling terakhir
+    if (prevIndex < 0) {
+      prevIndex = songs.length - 1;
+    }
+
+    const prevSong = songs[prevIndex];
+    playSound(prevSong.uri, prevSong);
+  };
+
+  // --- LOGIKA SCANNING ---
   const askPermission = async () => {
     const result = await requestPermission();
     if (result.granted) getSongs();
@@ -77,7 +120,7 @@ export default function MusicScanner() {
   const getSongs = async () => {
     const media = await MediaLibrary.getAssetsAsync({
       mediaType: 'audio',
-      first: 50, // Ambil 50 lagu dulu biar ringan
+      first: 100,
     });
     setSongs(media.assets);
   };
@@ -86,62 +129,79 @@ export default function MusicScanner() {
   if (!permissionResponse?.granted) {
     return (
       <View style={styles.center}>
-        <Text style={{marginBottom: 20}}>Butuh izin untuk memutar musik</Text>
-        <Button title="Izinkan Akses" onPress={askPermission} />
+        <Text style={{marginBottom: 10}}>Butuh Izin Akses Musik</Text>
+        <TouchableOpacity style={styles.btnSmall} onPress={askPermission}>
+          <Text style={{color: 'white'}}>Izinkan</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
   return (
     <View style={styles.container}>
-      <Text style={styles.header}>Daftar Lagu ({songs.length})</Text>
-      
+      <View style={styles.headerContainer}>
+        <Text style={styles.header}>GEMA MUSIC</Text>
+        <Text style={styles.subHeader}>{songs.length} Lagu Ditemukan</Text>
+      </View>
+
       <FlatList
         data={songs}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ paddingBottom: 100 }} // Biar list paling bawah gak ketutup player
+        contentContainerStyle={{ paddingBottom: 120 }} 
         renderItem={({ item }) => (
           <TouchableOpacity 
-            style={[
-              styles.item, 
-              // Ubah warna background kalau lagu ini sedang dipilih
-              currentSong?.id === item.id && styles.activeItem 
-            ]} 
+            style={[styles.item, currentSong?.id === item.id && styles.activeItem]} 
             onPress={() => playSound(item.uri, item)}
           >
-            <Text 
-              numberOfLines={1} 
-              style={[
-                styles.songTitle,
-                currentSong?.id === item.id && { color: 'white', fontWeight: 'bold' }
-              ]}
-            >
-              {item.filename}
-            </Text>
-            <Text style={{ fontSize: 12, color: currentSong?.id === item.id ? '#eee' : '#888' }}>
-              {(item.duration / 60).toFixed(2)} Menit
-            </Text>
+            <Ionicons 
+              name="musical-note" 
+              size={24} 
+              color={currentSong?.id === item.id ? "white" : "#555"} 
+            />
+            <View style={{marginLeft: 15, flex: 1}}>
+              <Text numberOfLines={1} style={[styles.songTitle, currentSong?.id === item.id && {color:'white'}]}>
+                {item.filename}
+              </Text>
+              <Text style={{fontSize: 12, color: currentSong?.id === item.id ? '#ddd' : '#888'}}>
+                {(item.duration / 60).toFixed(2)} Menit
+              </Text>
+            </View>
           </TouchableOpacity>
         )}
       />
 
-      {/* --- MINI PLAYER (Muncul di Bawah) --- */}
+      {/* --- PLAYER BAR (BAWAH) --- */}
       {currentSong && (
         <View style={styles.playerBar}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.playerTitle} numberOfLines={1}>
-              {currentSong.filename}
-            </Text>
-            <Text style={styles.playerStatus}>
-              {isPlaying ? "Sedang Memutar..." : "Jeda"}
-            </Text>
-          </View>
+          {/* Judul Lagu Berjalan */}
+          <Text style={styles.playerTitle} numberOfLines={1}>
+            {currentSong.filename}
+          </Text>
           
-          <TouchableOpacity onPress={handlePlayPause} style={styles.playButton}>
-            <Text style={styles.playButtonText}>
-              {isPlaying ? "||" : "▶"}
-            </Text>
-          </TouchableOpacity>
+          {/* Kontrol Tombol */}
+          <View style={styles.controls}>
+            
+            {/* TOMBOL PREV */}
+            <TouchableOpacity onPress={handlePrev}>
+              <Ionicons name="play-skip-back" size={35} color="white" />
+            </TouchableOpacity>
+
+            {/* TOMBOL PLAY/PAUSE */}
+            <TouchableOpacity onPress={handlePlayPause} style={styles.playBtnCircle}>
+              <Ionicons 
+                name={isPlaying ? "pause" : "play"} 
+                size={30} 
+                color="black" 
+                style={{marginLeft: isPlaying ? 0 : 3}} // Sedikit geser biar tengah
+              />
+            </TouchableOpacity>
+
+            {/* TOMBOL NEXT */}
+            <TouchableOpacity onPress={handleNext}>
+              <Ionicons name="play-skip-forward" size={35} color="white" />
+            </TouchableOpacity>
+
+          </View>
         </View>
       )}
     </View>
@@ -149,38 +209,52 @@ export default function MusicScanner() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingTop: 50, backgroundColor: '#fff' },
+  container: { flex: 1, backgroundColor: '#f5f5f5' },
   center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  header: { fontSize: 20, fontWeight: 'bold', textAlign: 'center', marginBottom: 20 },
-  item: { padding: 15, borderBottomWidth: 1, borderColor: '#eee' },
-  activeItem: { backgroundColor: '#ff3e3e' }, // Warna merah saat lagu dipilih
-  songTitle: { fontSize: 16, color: '#333' },
+  headerContainer: { paddingTop: 50, paddingBottom: 15, backgroundColor: 'white', elevation: 2, alignItems: 'center' },
+  header: { fontSize: 22, fontWeight: '900', color: '#333', letterSpacing: 1 },
+  subHeader: { fontSize: 12, color: '#888' },
   
-  // Style Mini Player Bawah
+  item: { 
+    flexDirection: 'row', 
+    alignItems: 'center', 
+    padding: 15, 
+    backgroundColor: 'white', 
+    marginHorizontal: 10, 
+    marginTop: 10, 
+    borderRadius: 10,
+    elevation: 1 
+  },
+  activeItem: { backgroundColor: '#ff3e3e' },
+  songTitle: { fontSize: 15, fontWeight: '600', color: '#333' },
+  
+  btnSmall: { backgroundColor: '#2196F3', padding: 10, borderRadius: 5 },
+
+  // STYLE PLAYER BAWAH
   playerBar: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 80,
+    bottom: 20,
+    left: 20,
+    right: 20,
     backgroundColor: '#222',
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    elevation: 5
-  },
-  playerTitle: { color: 'white', fontSize: 16, fontWeight: 'bold' },
-  playerStatus: { color: '#aaa', fontSize: 12 },
-  playButton: {
-    backgroundColor: 'white',
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    borderRadius: 20,
+    padding: 15,
     justifyContent: 'center',
     alignItems: 'center',
-    marginLeft: 15
+    elevation: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
-  playButtonText: { fontSize: 20, color: 'black', fontWeight: 'bold' }
+  playerTitle: { color: 'white', fontSize: 14, fontWeight: 'bold', marginBottom: 10 },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: 30 },
+  playBtnCircle: {
+    width: 55,
+    height: 55,
+    backgroundColor: 'white',
+    borderRadius: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+  }
 });
