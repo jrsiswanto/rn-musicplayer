@@ -1,89 +1,186 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, FlatList, Button, StyleSheet, Alert } from 'react-native';
+import { View, Text, FlatList, Button, StyleSheet, Alert, TouchableOpacity } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
+import { Audio } from 'expo-av'; // <--- Import Library Audio
 
 export default function MusicScanner() {
   const [songs, setSongs] = useState<MediaLibrary.Asset[]>([]);
-  
-  // 1. GUNAKAN HOOK INI (Wajib untuk Expo Router)
-  // Ini cara paling aman memantau status izin
   const [permissionResponse, requestPermission] = MediaLibrary.usePermissions();
+  
+  // STATE UNTUK AUDIO
+  const [sound, setSound] = useState<Audio.Sound | null>(null); // Menyimpan objek suara
+  const [isPlaying, setIsPlaying] = useState(false); // Status lagi muter atau tidak
+  const [currentSong, setCurrentSong] = useState<MediaLibrary.Asset | null>(null); // Lagu apa yang lagi diputar
 
   useEffect(() => {
-    // Cek otomatis saat aplikasi dibuka
     if (permissionResponse?.granted) {
       getSongs();
     }
+    // Cleanup: Matikan musik jika keluar aplikasi/layar
+    return () => {
+      if (sound) {
+        sound.unloadAsync();
+      }
+    };
   }, [permissionResponse]);
 
-  // Fungsi 1: Meminta Izin
-  const askPermission = async () => {
+  // --- LOGIKA PEMUTAR MUSIK ---
+
+  async function playSound(uri: any, songData: React.SetStateAction<MediaLibrary.Asset | null>) {
     try {
-      const result = await requestPermission();
-      if (result.granted) {
-        getSongs(); // Kalau diizinkan, langsung ambil lagu
-      } else {
-        Alert.alert("Izin Ditolak", "Mohon izinkan akses media di pengaturan agar lagu bisa muncul.");
+      // 1. Kalau ada lagu lain yang lagi main, stop dulu
+      if (sound) {
+        await sound.unloadAsync();
       }
+
+      // 2. Load lagu baru
+      const { sound: newSound } = await Audio.Sound.createAsync(
+        { uri: uri },
+        { shouldPlay: true } // Langsung mainkan setelah load
+      );
+
+      setSound(newSound);
+      setCurrentSong(songData);
+      setIsPlaying(true);
+
+      // 3. Deteksi kalau lagu selesai
+      newSound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setIsPlaying(false);
+        }
+      });
+
     } catch (error) {
-      console.log("Error izin:", error);
+      console.log("Gagal memutar:", error);
+      Alert.alert("Error", "File audio tidak bisa diputar (format mungkin tidak didukung).");
     }
+  }
+
+  async function handlePlayPause() {
+    if (!sound) return;
+
+    if (isPlaying) {
+      await sound.pauseAsync();
+      setIsPlaying(false);
+    } else {
+      await sound.playAsync();
+      setIsPlaying(true);
+    }
+  }
+
+  // --- LOGIKA SCANNING (Sama seperti sebelumnya) ---
+  const askPermission = async () => {
+    const result = await requestPermission();
+    if (result.granted) getSongs();
   };
 
-  // Fungsi 2: Mengambil Lagu (Hanya jalan jika izin OK)
   const getSongs = async () => {
-    try {
-      const media = await MediaLibrary.getAssetsAsync({
-        mediaType: 'audio', // Fokus Audio
-        first: 100,
-      });
-      setSongs(media.assets);
-    } catch (error) {
-      console.log("Gagal ambil lagu:", error);
-    }
+    const media = await MediaLibrary.getAssetsAsync({
+      mediaType: 'audio',
+      first: 50, // Ambil 50 lagu dulu biar ringan
+    });
+    setSongs(media.assets);
   };
 
   // --- TAMPILAN ---
-
-  // A. Sedang memuat status izin...
-  if (!permissionResponse) {
-    return <View style={styles.center}><Text>Memeriksa izin...</Text></View>;
-  }
-
-  // B. Jika Izin BELUM Diberikan -> Tampilkan Tombol
-  if (!permissionResponse.granted) {
+  if (!permissionResponse?.granted) {
     return (
       <View style={styles.center}>
-        <Text style={styles.text}>Aplikasi butuh izin akses Musik</Text>
+        <Text style={{marginBottom: 20}}>Butuh izin untuk memutar musik</Text>
         <Button title="Izinkan Akses" onPress={askPermission} />
       </View>
     );
   }
 
-  // C. Jika Izin SUDAH Diberikan -> Tampilkan Lagu
   return (
     <View style={styles.container}>
       <Text style={styles.header}>Daftar Lagu ({songs.length})</Text>
+      
       <FlatList
         data={songs}
         keyExtractor={(item) => item.id}
+        contentContainerStyle={{ paddingBottom: 100 }} // Biar list paling bawah gak ketutup player
         renderItem={({ item }) => (
-          <View style={styles.item}>
-            <Text numberOfLines={1} style={styles.songTitle}>{item.filename}</Text>
-          </View>
+          <TouchableOpacity 
+            style={[
+              styles.item, 
+              // Ubah warna background kalau lagu ini sedang dipilih
+              currentSong?.id === item.id && styles.activeItem 
+            ]} 
+            onPress={() => playSound(item.uri, item)}
+          >
+            <Text 
+              numberOfLines={1} 
+              style={[
+                styles.songTitle,
+                currentSong?.id === item.id && { color: 'white', fontWeight: 'bold' }
+              ]}
+            >
+              {item.filename}
+            </Text>
+            <Text style={{ fontSize: 12, color: currentSong?.id === item.id ? '#eee' : '#888' }}>
+              {(item.duration / 60).toFixed(2)} Menit
+            </Text>
+          </TouchableOpacity>
         )}
-        ListEmptyComponent={<Text style={styles.text}>Tidak ada lagu ditemukan.</Text>}
       />
-      <Button title="Scan Ulang" onPress={getSongs} />
+
+      {/* --- MINI PLAYER (Muncul di Bawah) --- */}
+      {currentSong && (
+        <View style={styles.playerBar}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.playerTitle} numberOfLines={1}>
+              {currentSong.filename}
+            </Text>
+            <Text style={styles.playerStatus}>
+              {isPlaying ? "Sedang Memutar..." : "Jeda"}
+            </Text>
+          </View>
+          
+          <TouchableOpacity onPress={handlePlayPause} style={styles.playButton}>
+            <Text style={styles.playButtonText}>
+              {isPlaying ? "||" : "▶"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, paddingTop: 50, backgroundColor: '#fff' },
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 20 },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   header: { fontSize: 20, fontWeight: 'bold', textAlign: 'center', marginBottom: 20 },
   item: { padding: 15, borderBottomWidth: 1, borderColor: '#eee' },
-  songTitle: { fontSize: 16 },
-  text: { fontSize: 16, color: '#555' }
+  activeItem: { backgroundColor: '#ff3e3e' }, // Warna merah saat lagu dipilih
+  songTitle: { fontSize: 16, color: '#333' },
+  
+  // Style Mini Player Bawah
+  playerBar: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 80,
+    backgroundColor: '#222',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    elevation: 5
+  },
+  playerTitle: { color: 'white', fontSize: 16, fontWeight: 'bold' },
+  playerStatus: { color: '#aaa', fontSize: 12 },
+  playButton: {
+    backgroundColor: 'white',
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 15
+  },
+  playButtonText: { fontSize: 20, color: 'black', fontWeight: 'bold' }
 });
