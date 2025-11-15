@@ -2,7 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, Alert, ActivityIndicator } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import { Audio } from 'expo-av';
-import { Ionicons } from '@expo/vector-icons'; // Import Ikon biar keren
+import { Ionicons } from '@expo/vector-icons';
+import Slider from '@react-native-community/slider';
+
+// Utils: Fungsi untuk mengubah milliseconds ke format MM:SS
+const getFormattedTime = (millis: number): string => {
+  const totalSeconds = Math.floor(millis / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  
+  const padToTwo = (number: number) => (number < 10 ? `0${number}` : number);
+  
+  return `${padToTwo(minutes)}:${padToTwo(seconds)}`;
+};
 
 export default function MusicPlayer() {
   const [songs, setSongs] = useState<MediaLibrary.Asset[]>([]);
@@ -12,12 +24,35 @@ export default function MusicPlayer() {
   const [sound, setSound] = useState<Audio.Sound | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSong, setCurrentSong] = useState<MediaLibrary.Asset | null>(null);
+  
+  // STATE SLIDER
+  const [positionMillis, setPositionMillis] = useState(0);
+  const [durationMillis, setDurationMillis] = useState(0);
+  const [isSeeking, setIsSeeking] = useState(false);
 
+  // --- SETUP AUDIO MODE DAN GET SONGS ---
   useEffect(() => {
+    // 1. Set Audio Mode agar bisa Playback
+    const setMode = async () => {
+        try {
+            await Audio.setAudioModeAsync({
+                allowsRecordingIOS: false,
+                playsInSilentModeIOS: true,
+                shouldDuckAndroid: true,
+                playThroughEarpieceAndroid: false,
+                staysActiveInBackground: true, // Untuk Background Play
+            });
+        } catch (e) {
+            console.log("Error setting audio mode:", e);
+        }
+    };
+    setMode();
+    
+    // 2. Minta Izin
     if (permissionResponse?.granted) {
       getSongs();
     }
-    // Cleanup: Matikan musik saat keluar
+    
     return () => {
       if (sound) {
         sound.unloadAsync();
@@ -33,37 +68,53 @@ export default function MusicPlayer() {
       if (sound) {
         await sound.unloadAsync();
       }
+      
+      setDurationMillis(songData.duration * 1000); 
+      setPositionMillis(0);
 
       // 2. Load lagu baru
       const { sound: newSound } = await Audio.Sound.createAsync(
         { uri: uri },
-        { shouldPlay: true } // Langsung play
+        { shouldPlay: true }
       );
 
       setSound(newSound);
       setCurrentSong(songData);
       setIsPlaying(true);
 
-      // 3. Listener: Kalau lagu habis, otomatis Next
-      newSound.setOnPlaybackStatusUpdate(async (status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          // Cari index lagu ini untuk memanggil next
-          // Kita butuh referensi 'songs' dan 'songData' terbaru
-          // Untuk simpelnya, user tekan tombol next dulu, 
-          // atau kita buat logika auto-next (agak kompleks di useEffect).
-          // Di sini kita set stop dulu.
-          setIsPlaying(false);
+      // 3. Listener: Update posisi slider dan Auto-Next
+      newSound.setOnPlaybackStatusUpdate(async (status: any) => {
+        if (status.isLoaded) {
+          if (!isSeeking) {
+            setPositionMillis(status.positionMillis);
+          }
+          // Auto Next Logic
+          if (status.didJustFinish) {
+            handleNext();
+          }
         }
       });
 
     } catch (error) {
       console.log("Gagal putar:", error);
-      Alert.alert("Error", "Format lagu tidak didukung.");
+      Alert.alert("Error", "Format lagu tidak didukung atau file hilang.");
     }
   }
 
   async function handlePlayPause() {
-    if (!sound) return;
+    // PERBAIKAN: Cek apakah sound sudah dimuat (loaded) sebelum mencoba pause/play
+    if (!sound) {
+        console.log("Error: Sound object is null.");
+        return;
+    }
+
+    const status = await sound.getStatusAsync();
+    
+    if (!status.isLoaded) { // <--- Pengecekan Kritis
+        console.log("Error: Sound is not loaded yet.");
+        return;
+    }
+    
     if (isPlaying) {
       await sound.pauseAsync();
       setIsPlaying(false);
@@ -73,40 +124,45 @@ export default function MusicPlayer() {
     }
   }
 
-  // --- LOGIKA NEXT & PREVIOUS ---
+  // --- LOGIKA SEEKING (MAJU/MUNDUR) ---
+  const onSliderValueChange = (value: number) => {
+    setIsSeeking(true);
+    setPositionMillis(value);
+  };
 
+  const onSlidingComplete = async (value: number) => {
+    if (sound) {
+      await sound.setPositionAsync(value); 
+      setIsSeeking(false);
+      setPositionMillis(value);
+      // Lanjutkan bermain jika lagu sedang dimainkan
+      if (!isPlaying) {
+        // Cek status loaded lagi sebelum play
+        const status = await sound.getStatusAsync();
+        if (status.isLoaded) {
+          await sound.playAsync();
+          setIsPlaying(true);
+        }
+      }
+    }
+  };
+
+
+  // --- LOGIKA NEXT & PREVIOUS (Sama) ---
   const handleNext = () => {
     if (!currentSong || songs.length === 0) return;
-
-    // 1. Cari urutan (index) lagu sekarang
     const currentIndex = songs.findIndex((s) => s.id === currentSong.id);
-    
-    // 2. Hitung index selanjutnya
     let nextIndex = currentIndex + 1;
-    
-    // 3. Kalau sudah di akhir, balik ke awal (Loop)
-    if (nextIndex >= songs.length) {
-      nextIndex = 0; 
-    }
-
-    // 4. Putar lagunya
+    if (nextIndex >= songs.length) { nextIndex = 0; }
     const nextSong = songs[nextIndex];
     playSound(nextSong.uri, nextSong);
   };
 
   const handlePrev = () => {
     if (!currentSong || songs.length === 0) return;
-
     const currentIndex = songs.findIndex((s) => s.id === currentSong.id);
-    
-    // Hitung index sebelumnya
     let prevIndex = currentIndex - 1;
-
-    // Kalau di awal, lompat ke lagu paling terakhir
-    if (prevIndex < 0) {
-      prevIndex = songs.length - 1;
-    }
-
+    if (prevIndex < 0) { prevIndex = songs.length - 1; }
     const prevSong = songs[prevIndex];
     playSound(prevSong.uri, prevSong);
   };
@@ -118,14 +174,11 @@ export default function MusicPlayer() {
   };
 
   const getSongs = async () => {
-    const media = await MediaLibrary.getAssetsAsync({
-      mediaType: 'audio',
-      first: 100,
-    });
+    const media = await MediaLibrary.getAssetsAsync({ mediaType: 'audio', first: 100 });
     setSongs(media.assets);
   };
 
-  // --- TAMPILAN ---
+  // Tampilan Izin... (Sama)
   if (!permissionResponse?.granted) {
     return (
       <View style={styles.center}>
@@ -147,23 +200,19 @@ export default function MusicPlayer() {
       <FlatList
         data={songs}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={{ paddingBottom: 120 }} 
+        contentContainerStyle={{ paddingBottom: 160 }} 
         renderItem={({ item }) => (
           <TouchableOpacity 
             style={[styles.item, currentSong?.id === item.id && styles.activeItem]} 
             onPress={() => playSound(item.uri, item)}
           >
-            <Ionicons 
-              name="musical-note" 
-              size={24} 
-              color={currentSong?.id === item.id ? "white" : "#555"} 
-            />
+            <Ionicons name="musical-note" size={24} color={currentSong?.id === item.id ? "white" : "#555"} />
             <View style={{marginLeft: 15, flex: 1}}>
               <Text numberOfLines={1} style={[styles.songTitle, currentSong?.id === item.id && {color:'white'}]}>
                 {item.filename}
               </Text>
               <Text style={{fontSize: 12, color: currentSong?.id === item.id ? '#ddd' : '#888'}}>
-                {(item.duration / 60).toFixed(2)} Menit
+                {getFormattedTime(item.duration * 1000)}
               </Text>
             </View>
           </TouchableOpacity>
@@ -173,34 +222,50 @@ export default function MusicPlayer() {
       {/* --- PLAYER BAR (BAWAH) --- */}
       {currentSong && (
         <View style={styles.playerBar}>
-          {/* Judul Lagu Berjalan */}
+          
+          {/* Slider dan Waktu */}
+          <View style={styles.sliderContainer}>
+            <Text style={styles.timeText}>{getFormattedTime(positionMillis)}</Text>
+            
+            <Slider
+              style={styles.slider}
+              minimumValue={0}
+              maximumValue={durationMillis}
+              value={positionMillis}
+              onValueChange={onSliderValueChange}
+              onSlidingComplete={onSlidingComplete}
+              minimumTrackTintColor="#ff3e3e"
+              maximumTrackTintColor="#555"
+              thumbTintColor="#ff3e3e"
+            />
+            
+            <Text style={styles.timeText}>
+              {durationMillis > 0 ? getFormattedTime(durationMillis) : '00:00'}
+            </Text>
+          </View>
+          
+          {/* Judul Lagu dan Kontrol */}
           <Text style={styles.playerTitle} numberOfLines={1}>
             {currentSong.filename}
           </Text>
           
-          {/* Kontrol Tombol */}
           <View style={styles.controls}>
-            
-            {/* TOMBOL PREV */}
             <TouchableOpacity onPress={handlePrev}>
               <Ionicons name="play-skip-back" size={35} color="white" />
             </TouchableOpacity>
 
-            {/* TOMBOL PLAY/PAUSE */}
             <TouchableOpacity onPress={handlePlayPause} style={styles.playBtnCircle}>
               <Ionicons 
                 name={isPlaying ? "pause" : "play"} 
                 size={30} 
                 color="black" 
-                style={{marginLeft: isPlaying ? 0 : 3}} // Sedikit geser biar tengah
+                style={{marginLeft: isPlaying ? 0 : 3}}
               />
             </TouchableOpacity>
 
-            {/* TOMBOL NEXT */}
             <TouchableOpacity onPress={handleNext}>
               <Ionicons name="play-skip-forward" size={35} color="white" />
             </TouchableOpacity>
-
           </View>
         </View>
       )}
@@ -228,26 +293,38 @@ const styles = StyleSheet.create({
   activeItem: { backgroundColor: '#ff3e3e' },
   songTitle: { fontSize: 15, fontWeight: '600', color: '#333' },
   
-  btnSmall: { backgroundColor: '#2196F3', padding: 10, borderRadius: 5 },
-
-  // STYLE PLAYER BAWAH
   playerBar: {
     position: 'absolute',
-    bottom: 20,
-    left: 20,
-    right: 20,
+    bottom: 0, 
+    left: 0,
+    right: 0,
     backgroundColor: '#222',
-    borderRadius: 20,
     padding: 15,
-    justifyContent: 'center',
+    paddingBottom: 35, 
     alignItems: 'center',
     elevation: 10,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 5 },
-    shadowOpacity: 0.3,
-    shadowRadius: 5,
   },
-  playerTitle: { color: 'white', fontSize: 14, fontWeight: 'bold', marginBottom: 10 },
+  
+  // STYLE SLIDER BAR
+  sliderContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    width: '100%',
+    paddingHorizontal: 10,
+    marginBottom: 5,
+  },
+  slider: {
+    flex: 1,
+    height: 40,
+  },
+  timeText: {
+    color: '#eee',
+    fontSize: 12,
+    width: 40, 
+    textAlign: 'center',
+  },
+
+  playerTitle: { color: 'white', fontSize: 14, fontWeight: 'bold', marginBottom: 10, marginTop: 5 },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 30 },
   playBtnCircle: {
     width: 55,
